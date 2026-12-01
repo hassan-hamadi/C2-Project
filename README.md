@@ -1,10 +1,26 @@
 # C2 Project
 
-> **Full technical breakdown available:** For the complete architecture review, engineering decisions, and OPSEC autopsy of every detection surface in this framework, read the blog posts: [C2 Development from Scratch: Phase 1 Teardown](https://www.hassanhamadi.me/blog/c2-development-from-scratch-phase-1-teardown) and [Fixing Every IOC: Phase 2 Walkthrough](https://www.hassanhamadi.me/blog/c2-development-from-scratch-fixing-every-ioc-phase-2-walkthrough).
-
 C2 Project is a compact command-and-control research platform for controlled labs. It combines a Flask operator service, a browser dashboard, a SQLite data store, and generated Go agents.
 
 Only deploy it on systems and networks you own or are authorized to test. The operator is responsible for access controls, network exposure, data handling, and legal compliance.
+
+## Blog posts
+
+- [C2 Development from Scratch: Phase 1 Teardown](https://www.hassanhamadi.me/blog/c2-development-from-scratch-phase-1-teardown)
+
+  Examines the original prototype's architecture, the engineering decisions behind it, and the detection opportunities those decisions created.
+
+- [C2 Development from Scratch: Fixing Every IOC - Phase 2 Walkthrough](https://www.hassanhamadi.me/blog/c2-development-from-scratch-fixing-every-ioc-phase-2-walkthrough)
+
+  Revisits the indicators of compromise from Phase 1, explains the changes made in response, and discusses what defenders can still observe.
+
+- [Borrowing from Internet Censorship Bypass Techniques: Adding VLESS, REALITY, and uTLS to C2 Egress](https://www.hassanhamadi.me/blog/borrowing-from-internet-censorship-bypass-techniques-vless-reality-utls)
+
+  Explains the proposed roles of VLESS, REALITY, and uTLS, with a focus on TLS fingerprinting, active probing, and the limits imposed by enterprise proxies.
+
+- [Borrowing from Internet Censorship Bypass Techniques: From Theory to Implementation (Part 2)](https://www.hassanhamadi.me/blog/borrowing-from-internet-censorship-bypass-techniques-part-2)
+
+  Covers the transport integration, the authentication and message delivery problems it surfaced, and what live lab testing and packet captures revealed.
 
 ## Current capabilities
 
