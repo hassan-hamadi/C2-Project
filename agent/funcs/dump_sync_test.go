@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type downloadRoundTripper func(*http.Request) (*http.Response, error)
@@ -170,5 +171,127 @@ func TestFetchUpdatePackageSendsAgentAssignment(t *testing.T) {
 	}
 	if string(got) != "staged content" {
 		t.Fatalf("downloaded %q, want staged content", got)
+	}
+}
+
+// stalledTransferServer returns a test server whose handler blocks until
+// release is closed, plus a cleanup that unblocks it before shutdown.
+func stalledTransferServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+	}))
+	t.Cleanup(func() {
+		close(release)
+		server.Close()
+	})
+	return server
+}
+
+// A stalled `download` exchange must fail at the transfer deadline instead
+// of freezing the agent, and must leave the destination directory clean.
+func TestFetchUpdatePackageTimesOutOnStalledServer(t *testing.T) {
+	previous := TransferRequestTimeout
+	TransferRequestTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { TransferRequestTimeout = previous })
+
+	server := stalledTransferServer(t)
+	destination := filepath.Join(t.TempDir(), "stage.bin")
+
+	start := time.Now()
+	_, err := FetchUpdatePackage(server.URL+"/files/", "7", destination, "fixture", "secret", 42)
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatal("stalled download was reported as success")
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("download outlived its deadline: %v", elapsed)
+	}
+	entries, err := os.ReadDir(filepath.Dir(destination))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("stalled download left files: %v", entries)
+	}
+}
+
+// A stalled `get` upload must fail at the transfer deadline instead of
+// freezing the agent.
+func TestSubmitCrashDumpTimesOutOnStalledServer(t *testing.T) {
+	previous := TransferRequestTimeout
+	TransferRequestTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { TransferRequestTimeout = previous })
+
+	server := stalledTransferServer(t)
+	dir := t.TempDir()
+	source := filepath.Join(dir, "dump.bin")
+	if err := os.WriteFile(source, []byte("crash dump"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	_, err := SubmitCrashDump(server.URL, "agent-a", "secret", source, "kid", []byte("0123456789abcdef0123456789abcdef"))
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatal("stalled upload was reported as success")
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("upload outlived its deadline: %v", elapsed)
+	}
+}
+
+// Both transfer paths must derive their deadline from the request context,
+// so the per-request deadline is visible to the transport layer and a
+// stalled exchange fails through the existing error paths.
+func TestTransferRequestsCarryDeadlineContext(t *testing.T) {
+	previousClient := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = previousClient })
+
+	var deadlines []time.Time
+	http.DefaultClient = &http.Client{Transport: downloadRoundTripper(func(r *http.Request) (*http.Response, error) {
+		if d, ok := r.Context().Deadline(); ok {
+			deadlines = append(deadlines, d)
+		} else {
+			deadlines = append(deadlines, time.Time{})
+		}
+		// Hold the exchange until the caller's deadline fires.
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}
+
+	previous := TransferRequestTimeout
+	TransferRequestTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { TransferRequestTimeout = previous })
+
+	dir := t.TempDir()
+	source := filepath.Join(dir, "dump.bin")
+	if err := os.WriteFile(source, []byte("crash dump"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(dir, "stage.bin")
+
+	start := time.Now()
+	if _, err := SubmitCrashDump("http://fixture.invalid/upload", "agent-a", "secret", source, "kid", []byte("0123456789abcdef0123456789abcdef")); err == nil {
+		t.Fatal("stalled upload was reported as success")
+	}
+	if _, err := FetchUpdatePackage("http://fixture.invalid/files/", "7", destination, "agent-a", "secret", 42); err == nil {
+		t.Fatal("stalled download was reported as success")
+	}
+	elapsed := time.Since(start)
+
+	if elapsed >= 2*time.Second {
+		t.Fatalf("transfers outlived their deadline: %v", elapsed)
+	}
+	if len(deadlines) != 2 {
+		t.Fatalf("expected both requests to carry deadlines, got %d", len(deadlines))
+	}
+	for i, deadline := range deadlines {
+		if deadline.IsZero() {
+			t.Errorf("request %d carried no deadline", i)
+		}
 	}
 }

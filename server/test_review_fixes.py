@@ -850,7 +850,8 @@ class ReviewFixesTests(unittest.TestCase):
             return SimpleNamespace(returncode=0, stderr="", stdout="")
 
         payload = {"target_os": "linux", "arch": "amd64", "server_url": "http://example.invalid",
-                   "jitter_min": 8, "jitter_max": 15, "persist_method": "none"}
+                   "jitter_min": 8, "jitter_max": 15, "persist_method": "none",
+                   "profile_id": 2}
         with patch.object(self.server.subprocess, "run", side_effect=fake_build):
             first = self.client.post("/api/build", json=payload, headers={"X-API-Key": self.server.API_KEY})
             second = self.client.post("/api/build", json=payload, headers={"X-API-Key": self.server.API_KEY})
@@ -989,6 +990,45 @@ class ReviewFixesTests(unittest.TestCase):
                 response = self.client.post("/api/tls/generate", json=value,
                                             headers={"X-API-Key": self.server.API_KEY})
                 self.assertEqual(response.status_code, 400)
+
+    def test_api_05_profile_must_match_target_os(self):
+        """Browser profiles that claim another OS are rejected at build time."""
+        def fake_build(command, **kwargs):
+            Path(command[command.index("-o") + 1]).write_bytes(b"built agent")
+            return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+        base = {"arch": "amd64", "server_url": "http://example.invalid",
+                "jitter_min": 8, "jitter_max": 15, "persist_method": "none"}
+        # Every mismatched (target_os, profile_id) pair is rejected 400 with
+        # a message naming both sides.
+        platforms = {"1": "windows", "2": "linux", "3": "windows",
+                     "4": "linux", "5": "mac"}
+        arch_by_os = {"windows": "amd64", "linux": "amd64", "mac": "amd64"}
+        for target_os in ("windows", "linux", "mac"):
+            for profile_id, platform in platforms.items():
+                if platform == target_os:
+                    continue
+                with self.subTest(target_os=target_os, profile_id=profile_id):
+                    response = self.client.post(
+                        "/api/build",
+                        json={**base, "target_os": target_os,
+                              "arch": arch_by_os[target_os], "profile_id": int(profile_id)},
+                        headers={"X-API-Key": self.server.API_KEY},
+                    )
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("does not match target_os", response.json["error"])
+
+        # Every matched pair is accepted.
+        for profile_id, platform in platforms.items():
+            with self.subTest(matched=profile_id), \
+                    patch.object(self.server.subprocess, "run", side_effect=fake_build):
+                response = self.client.post(
+                    "/api/build",
+                    json={**base, "target_os": platform,
+                          "arch": arch_by_os[platform], "profile_id": int(profile_id)},
+                    headers={"X-API-Key": self.server.API_KEY},
+                )
+            self.assertEqual(response.status_code, 200)
 
     def test_api_05_certificate_value_errors_preserve_active_bundle(self):
         headers = {"X-API-Key": self.server.API_KEY}
@@ -1212,6 +1252,57 @@ class ReviewFixesTests(unittest.TestCase):
         self.assertLess(state, cleanup)
         self.assertLess(cleanup, persistence)
         self.assertLess(cleanup, checkin)
+
+    def test_generated_agent_envelope_posts_carry_request_deadline(self):
+        """Generated check-in/result posts must not outlive a stalled server."""
+        generated = self.server._generate_main_go("none")
+        self.assertIn('"context"', generated)
+        self.assertIn("context.WithTimeout(context.Background(), funcs.TelemetryRequestTimeout)", generated)
+        self.assertIn("http.NewRequestWithContext(ctx,", generated)
+        self.assertNotIn("http.Post(", generated,
+                         "deadline-less http.Post reintroduced in the generated agent")
+
+    def test_generated_agent_uses_long_tailed_timing_and_padding(self):
+        """Generated agents must pad envelopes and track idle cycles."""
+        generated = self.server._generate_main_go("none")
+        # Padded payloads on both envelope types.
+        self.assertIn('Pad string `json:"pad,omitempty"`', generated)
+        self.assertEqual(generated.count("funcs.RandomPadding()"), 2,
+                         "check-in and result payloads must both be padded")
+        # Idle-cycle tracking feeds the backoff-aware sleep.
+        self.assertIn("idleCycles := 0", generated)
+        self.assertIn("funcs.DelayNextSync(SyncDelayMin, SyncDelayMax, idleCycles)", generated)
+        self.assertNotIn("funcs.DelayNextSync(SyncDelayMin, SyncDelayMax)\n", generated,
+                          "deadline-less two-argument DelayNextSync call remains")
+        # Idle cycles reset on dispatched tasks and grow while idle.
+        reset = generated.index("if len(jobs) > 0 {\n\t\t\tidleCycles = 0")
+        grow = generated.index("if len(jobs) == 0 {\n\t\t\tidleCycles++")
+        self.assertLess(reset, grow)
+
+    def test_checkin_response_carries_randomized_padding(self):
+        """Idle check-in responses must not repeat identical byte counts."""
+        def checkin():
+            payload = {"agent_id": self.agent_id, "agent_secret": self.agent_secret,
+                       "hostname": "testhost", "os": "linux"}
+            encrypted = self.crypto.encrypt_payload(self.key_hex, json.dumps(payload).encode())
+            response = self.client.post(self.server.AGENT_PATH_CHECKIN,
+                                       json={"kid": self.kid, "data": encrypted})
+            self.assertEqual(response.status_code, 200)
+            body = json.loads(self.crypto.decrypt_payload(self.key_hex, response.json["data"]))
+            self.assertEqual(body["status"], "ok")
+            self.assertEqual(body["tasks"], [])
+            return body["pad"]
+
+        pads = [checkin() for _ in range(6)]
+        for pad in pads:
+            self.assertIsInstance(pad, str)
+            # base64 of 16..512 random bytes.
+            self.assertGreaterEqual(len(pad), 16 * 4 / 3 - 1)
+            self.assertLessEqual(len(pad), 512 * 4 / 3 + 1)
+        # The padding must vary across responses.
+        self.assertGreater(len(set(pads)), 1)
+
+
 
     def test_task_01_self_destruct_lost_ack_retries_against_tombstone(self):
         """Lost flush acknowledgments must remain idempotent via a destroyed tombstone."""

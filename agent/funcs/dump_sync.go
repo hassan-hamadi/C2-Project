@@ -2,6 +2,7 @@ package funcs
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -71,7 +72,10 @@ func SubmitCrashDump(uploadURL, endpointID, agentSecret, filePath string, keyID 
 	writer.WriteField("auth", string(authJSON))
 	writer.Close()
 
-	req, err := http.NewRequest("POST", uploadURL, &body)
+	ctx, cancel := context.WithTimeout(context.Background(), TransferRequestTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, &body)
 	if err != nil {
 		return "", fmt.Errorf("request error: %v", err)
 	}
@@ -96,7 +100,10 @@ func FetchUpdatePackage(filesURL, fileID, savePath, endpointID, agentSecret stri
 		savePath = filepath.Join(getCurrentDir(), savePath)
 	}
 
-	req, err := http.NewRequest("GET", filesURL+fileID, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), TransferRequestTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, "GET", filesURL+fileID, nil)
 	if err != nil {
 		return "", fmt.Errorf("download request error: %v", err)
 	}

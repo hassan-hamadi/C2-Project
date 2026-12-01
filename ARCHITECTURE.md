@@ -87,7 +87,10 @@ flowchart TB
 
 The agent now speaks a browser-family ClientHello to an Xray edge, carries the
 REALITY proof inside the TLS handshake itself, and only reaches Flask through a
-VLESS stream over loopback. The application protocol did not change.
+VLESS stream over loopback. The application protocol did not change. Before
+dialing the edge, the agent resolves the decoy domain so DNS telemetry
+matches the SNI the way a browser behaves; the resolved addresses are not
+dialed, and a failed lookup never blocks the connection.
 
 ```mermaid
 flowchart TB
@@ -131,10 +134,18 @@ needs the `finalRules` allow rule described in `REALITY.md`.
 
 ## Check-in and result lifecycle
 
-The agent beacons on a jittered interval between `JitterMin` and `JitterMax`.
-Every request and response is an AES-256-GCM envelope, `{"kid", "data"}`,
+The agent beacons on a long-tailed jittered interval: gaps follow a
+log-normal distribution whose median is `JitterMin` and whose 90th
+percentile is `JitterMax`, so occasional gaps run longer than the
+configured maximum. When consecutive check-ins dispatch no tasks, the
+interval backs off multiplicatively (up to ten times `JitterMax`) and
+snaps back to the base distribution on the first dispatched task, the way
+idle background-sync clients behave. Every request and response is an
+AES-256-GCM envelope, `{"kid", "data"}`,
 where `kid` is the SHA-256 fingerprint of the build key and `data` is
-base64(nonce + ciphertext + tag).
+base64(nonce + ciphertext + tag). Envelope plaintexts carry a randomized
+`pad` field (16-512 bytes) so idle check-ins do not repeat identical
+byte counts; both endpoints ignore the field.
 
 ```mermaid
 sequenceDiagram
@@ -188,7 +199,7 @@ isolated temporary directory and never writes intermediate files into the repo.
 ```mermaid
 flowchart TB
     UI["Deploy form<br/>OS and arch, transport mode, jitter,<br/>browser profile, locale, persistence,<br/>REALITY fields when needed"] --> BP["POST /api/build"]
-    BP --> V["Validate<br/>arch list, jitter range, persist method,<br/>REALITY key lengths, UUID, cert pin"]
+    BP --> V["Validate<br/>arch list, jitter range, persist method,<br/>profile matches OS, REALITY key lengths,<br/>UUID, cert pin"]
     V --> KEY["Generate fresh AES-256 key and kid<br/>unique against the builds table"]
     KEY --> GEN["Generate config.go and main.go<br/>XOR-obfuscated strings, random route slugs"]
     GEN --> GO["Cross-compile<br/>CGO_ENABLED=0, -trimpath, -s -w, -buildid=,<br/>-H=windowsgui on Windows"]

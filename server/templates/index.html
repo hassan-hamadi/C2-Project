@@ -314,13 +314,13 @@
                                 <label class="form-label" for="build-jitter-min">Jitter Min (seconds)</label>
                                 <input type="number" class="form-input" id="build-jitter-min" value="8" min="1"
                                     max="3599">
-                                <span class="form-hint">Minimum polling interval.</span>
+                                <span class="form-hint">Median check-in interval. Gaps follow a long-tailed distribution, so most stay near this value and some run shorter.</span>
                             </div>
                             <div class="form-group">
                                 <label class="form-label" for="build-jitter-max">Jitter Max (seconds)</label>
                                 <input type="number" class="form-input" id="build-jitter-max" value="15" min="2"
                                     max="3600">
-                                <span class="form-hint">Maximum polling interval.</span>
+                                <span class="form-hint">Typical upper interval (90th percentile). Rare gaps run longer; idle agents back off up to ten times this value.</span>
                             </div>
                         </div>
 

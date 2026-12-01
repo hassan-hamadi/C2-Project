@@ -59,7 +59,7 @@ REALITY builds do not use the dashboard's callback URL. The build pipeline fixes
 | 4 | Firefox / Linux | Firefox auto preset |
 | 5 | Safari / macOS | Safari auto preset |
 
-The selected uTLS preset affects the ClientHello. The agent also applies a static browser-inspired HTTP header profile. These layers do not reproduce all behavior of an interactive browser. Go's HTTP transport controls wire details such as header encoding and ordering, and this project has not demonstrated browser indistinguishability by packet-capture comparison.
+The selected uTLS preset affects the ClientHello. The agent also applies a static browser-inspired HTTP header profile. A profile must match the target OS at build time: a Linux build with a Windows profile, or Safari on anything but macOS, is rejected by `/api/build`, because the User-Agent and client-hint headers would otherwise claim an OS the host is not running. These layers do not reproduce all behavior of an interactive browser. Go's HTTP transport controls wire details such as header encoding and ordering, and this project has not demonstrated browser indistinguishability by packet-capture comparison.
 
 ## Xray-side requirements
 
@@ -194,17 +194,24 @@ At startup, the agent:
 1. decodes the generated configuration
 2. decodes the 32-byte X25519 public key, short ID, and 16-byte VLESS UUID
 3. constructs a REALITY configuration with the decoy name and uTLS family
-4. installs an HTTP transport whose dialer connects to the Xray listener
+4. installs an HTTP transport whose dialer resolves the decoy domain, then connects to the Xray listener
 5. performs the REALITY handshake
 6. sends a VLESS version 0 TCP request for `127.0.0.1:5000`
 7. consumes and validates the VLESS response header on the first read
 8. sends ordinary application HTTP requests through the resulting stream
 
+The decoy resolution in step 4 is best effort and produces DNS telemetry
+that matches the TLS SNI the way a browser behaves. The resolved answers
+are not used for dialing: the connection still goes to the configured Xray
+listener address. A failed or slow lookup (bounded by a short deadline) is
+ignored, so networks without DNS cannot break check-ins, and the operator's
+server hostname never appears in DNS.
+
 HTTP keep-alive lets Go reuse a stream when the connection remains healthy. Each application message is still protected by the project's AES-256-GCM envelope and agent authentication checks.
 
 ## Failure behavior
 
-The connection fails when the TCP dial, ClientHello construction, X25519 exchange, TLS handshake, REALITY certificate authentication, VLESS request, or VLESS response validation fails. If Xray rejects the REALITY credentials and the connection presents the real decoy certificate, the client validates that certificate against the configured decoy name and then returns a REALITY authentication error instead of using the decoy connection.
+The connection fails when the TCP dial, ClientHello construction, X25519 exchange, TLS handshake, REALITY certificate authentication, VLESS request, or VLESS response validation fails. Decoy resolution is not part of that list: it is best effort, its answers are not dialed, and a failed lookup never fails or delays the connection beyond its short deadline. If Xray rejects the REALITY credentials and the connection presents the real decoy certificate, the client validates that certificate against the configured decoy name and then returns a REALITY authentication error instead of using the decoy connection.
 
 The agent does not print REALITY handshake material or connection diagnostics. A failed check-in remains silent and is retried after the configured jitter interval. Troubleshoot from controlled server and Xray logs, and do not enable logs that disclose keys or full credentials.
 
@@ -251,7 +258,7 @@ The agent does not print REALITY handshake material or connection diagnostics. A
 
 Automated Go tests cover REALITY certificate-authentication paths, configuration lookup, VLESS request framing, response-header parsing, unsupported response versions, HTTP-over-stream behavior, and connection reuse. Python build tests compile generated REALITY agents and verify generated transport configuration. Local generated-agent integration tests cover direct HTTP and pinned HTTPS.
 
-One live end-to-end agent-to-Xray-to-Flask REALITY session has been completed, against Xray-core 26.10.29 and using a Linux agent. Windows REALITY builds have not been exercised in a live session. Behavior with other Xray releases, decoy behavior, and packet-level similarity also remain unverified. Validate the complete path in an isolated authorized environment before relying on it.
+Live end-to-end agent-to-Xray-to-Flask REALITY sessions have been completed against Xray-core 26.10.29 on both Linux and Windows agents, and the TLS handshake has been verified against Chrome and curl packet captures. Behavior with other Xray releases and decoy behavior under active probing remain unverified. Validate the complete path in an isolated authorized environment before relying on it.
 
 Current protocol limitations include:
 

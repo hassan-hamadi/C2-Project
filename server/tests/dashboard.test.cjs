@@ -88,7 +88,7 @@ test('a previous notification cannot hide the next pending operation', async () 
     const fields = {
         'build-jitter-min': '8', 'build-jitter-max': '15', 'build-transport': 'http',
         'build-os': 'linux', 'build-arch': 'amd64', 'build-persist-method': 'none',
-        'build-profile': '1', 'build-locale': 'en-US', 'build-url': 'http://example.invalid',
+        'build-profile': '2', 'build-locale': 'en-US', 'build-url': 'http://example.invalid',
     };
     for (const [id, value] of Object.entries(fields)) get(id).value = value;
     const requests = [];
@@ -406,6 +406,53 @@ test('macOS target selection removes the unsupported 386 architecture', () => {
     os.dispatch('change');
     assert.equal(arch386.disabled, true);
     assert.equal(arch.value, 'amd64');
+});
+
+test('browser profiles that claim another OS are disabled with the target', () => {
+    const {get} = createDashboard();
+    const os = get('build-os');
+    const profile = get('build-profile');
+    // Mirror the deploy form's profile options; the harness DOM has none.
+    profile.options = [1, 2, 3, 4, 5].map(value => ({value: String(value), disabled: false}));
+
+    os.value = 'linux';
+    os.dispatch('change');
+    assert.deepEqual(profile.options.map(o => o.disabled),
+                     [true, false, true, false, true]);
+    assert.equal(profile.value, '2');
+
+    os.value = 'windows';
+    os.dispatch('change');
+    assert.deepEqual(profile.options.map(o => o.disabled),
+                     [false, true, false, true, true]);
+    assert.equal(profile.value, '1');
+
+    os.value = 'mac';
+    os.dispatch('change');
+    assert.deepEqual(profile.options.map(o => o.disabled),
+                     [true, true, true, true, false]);
+    assert.equal(profile.value, '5');
+});
+
+test('a mismatched browser profile is rejected before the build request', async () => {
+    const {context, get} = createDashboard();
+    const fields = {
+        'build-jitter-min': '8', 'build-jitter-max': '15', 'build-transport': 'http',
+        'build-os': 'linux', 'build-arch': 'amd64', 'build-persist-method': 'none',
+        'build-profile': '1', 'build-locale': 'en-US', 'build-url': 'http://example.invalid',
+    };
+    for (const [id, value] of Object.entries(fields)) get(id).value = value;
+    const requests = [];
+    context.apiFetch = (...args) => { requests.push(args); return Promise.resolve({}); };
+    context.buildAgent({preventDefault() {}});
+    assert.equal(requests.length, 0, 'mismatched profile must not reach the server');
+    assert.match(get('build-validation-status').textContent, /Browser profile must match the target OS/);
+
+    // A matched pair proceeds to the build request.
+    get('build-profile').value = '4';
+    context.buildAgent({preventDefault() {}});
+    assert.equal(requests.length, 1);
+    assert.equal(JSON.parse(requests[0][1].body).profile_id, 4);
 });
 
 test('build and agent badges agree on transport mode representation', async () => {

@@ -19,6 +19,117 @@ func TestNewHTTPTransportIdleTimeout(t *testing.T) {
 	}
 }
 
+// A REALITY dial must resolve the decoy domain before connecting to the
+// edge, so DNS telemetry precedes the TLS flow the way browser traffic
+// does. The resolved answers are never dialed; the edge address is.
+func TestNewHTTPTransportResolvesDecoyBeforeEdgeDial(t *testing.T) {
+	previousResolve := resolveDecoyAddresses
+	previousDial := dialEdgeConnection
+	t.Cleanup(func() {
+		resolveDecoyAddresses = previousResolve
+		dialEdgeConnection = previousDial
+	})
+
+	var order []string
+	resolveDecoyAddresses = func(ctx context.Context, host string) ([]string, error) {
+		order = append(order, "lookup:"+host)
+		return []string{"198.51.100.10"}, nil
+	}
+	dialEdgeConnection = func(ctx context.Context, addr string) (net.Conn, error) {
+		order = append(order, "dial:"+addr)
+		// The other end closes immediately, so the handshake fails fast.
+		// This test only observes the lookup/dial ordering.
+		client, server := net.Pipe()
+		server.Close()
+		return client, nil
+	}
+
+	transport := NewHTTPTransport(&TransportConfig{
+		VPS:     "203.0.113.7:443",
+		Reality: &Config{ServerName: "decoy.example"},
+	})
+	defer transport.CloseIdleConnections()
+
+	_, _ = transport.DialContext(context.Background(), "tcp", "127.0.0.1:5000")
+
+	if len(order) != 2 ||
+		order[0] != "lookup:decoy.example" ||
+		order[1] != "dial:203.0.113.7:443" {
+		t.Fatalf("unexpected lookup/dial sequence: %v", order)
+	}
+}
+
+// The decoy lookup is best effort: resolver errors, an empty decoy name,
+// and an already-expired context must all be tolerated without panicking
+// or blocking.
+func TestLookupDecoyToleratesFailures(t *testing.T) {
+	previousResolve := resolveDecoyAddresses
+	t.Cleanup(func() { resolveDecoyAddresses = previousResolve })
+
+	calls := 0
+	resolveDecoyAddresses = func(ctx context.Context, host string) ([]string, error) {
+		calls++
+		return nil, &net.DNSError{Err: "no such host", Name: host}
+	}
+
+	// Resolver errors are ignored.
+	lookupDecoy(context.Background(), "decoy.example")
+
+	// An empty decoy name skips the resolver entirely.
+	lookupDecoy(context.Background(), "")
+	if calls != 1 {
+		t.Fatalf("empty name reached the resolver %d times", calls-1)
+	}
+
+	// An expired context still returns promptly.
+	expired, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
+	defer cancel()
+	time.Sleep(time.Millisecond)
+	lookupDecoy(expired, "decoy.example")
+	if calls != 2 {
+		t.Fatalf("unexpected resolver call count: %d", calls)
+	}
+}
+
+// The lookup must carry its own short deadline so a slow resolver cannot
+// consume the whole request budget before the connection is dialed.
+func TestLookupDecoyBoundsResolverDeadline(t *testing.T) {
+	previousResolve := resolveDecoyAddresses
+	t.Cleanup(func() { resolveDecoyAddresses = previousResolve })
+
+	var seen context.Context
+	resolveDecoyAddresses = func(ctx context.Context, host string) ([]string, error) {
+		seen = ctx
+		return nil, nil
+	}
+
+	before := time.Now()
+	lookupDecoy(context.Background(), "decoy.example")
+
+	deadline, ok := seen.Deadline()
+	if !ok {
+		t.Fatal("decoy lookup carried no deadline")
+	}
+	budget := deadline.Sub(before)
+	if budget <= 0 || budget > decoyLookupTimeout+2*time.Second {
+		t.Fatalf("decoy lookup deadline %v out of bounds (want at most %v)",
+			budget, decoyLookupTimeout)
+	}
+
+	// A parent deadline earlier than the cap must win.
+	parent, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	lookupDecoy(parent, "decoy.example")
+	parentDeadline, _ := parent.Deadline()
+	seenDeadline, ok := seen.Deadline()
+	if !ok {
+		t.Fatal("decoy lookup lost the parent deadline")
+	}
+	if seenDeadline.After(parentDeadline) {
+		t.Fatalf("lookup deadline %v outlives parent deadline %v", seenDeadline, parentDeadline)
+	}
+}
+
 func TestNewHTTPTransportReusesIdleConnection(t *testing.T) {
 	transport := NewHTTPTransport(&TransportConfig{})
 	defer transport.CloseIdleConnections()

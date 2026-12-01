@@ -533,6 +533,11 @@ function refreshAgents() {
 
 // Build and deployment.
 
+// Browser profile IDs mapped to the OS each profile claims in its
+// User-Agent and client-hint headers. A build must not advertise an OS the
+// target host is not running.
+const profilePlatforms = {1: "windows", 2: "linux", 3: "windows", 4: "linux", 5: "mac"};
+
 function buildAgent(event) {
     event.preventDefault();
 
@@ -605,6 +610,11 @@ function buildAgent(event) {
     }
     if (jitterMin >= jitterMax) {
         rejectInput("Jitter Min must be less than Jitter Max");
+        return;
+    }
+    const profilePlatform = profilePlatforms[config.profile_id];
+    if (profilePlatform && profilePlatform !== config.target_os) {
+        rejectInput(`Browser profile must match the target OS (profile ${config.profile_id} is not a ${config.target_os} profile).`);
         return;
     }
 
@@ -1338,6 +1348,11 @@ function syncBuildTargetFields() {
     const os = buildOsSelect.value;
     const defaults = { windows: "1", linux: "2", mac: "5" };
     buildProfileSelect.value = defaults[os] || "1";
+    // Disable browser profiles that claim an OS other than the target so a
+    // mismatched pair cannot be selected in the first place.
+    for (const option of buildProfileSelect.options || []) {
+        option.disabled = profilePlatforms[parseInt(option.value, 10)] !== os;
+    }
     buildArch386Option.disabled = os === "mac";
     if (buildArch386Option.disabled && buildArchSelect.value === "386") {
         buildArchSelect.value = "amd64";
